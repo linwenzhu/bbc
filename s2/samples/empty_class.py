@@ -1,0 +1,2 @@
+class Marker(Exception):
+    pass

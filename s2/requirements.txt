@@ -1,0 +1,5 @@
+click==8.5.1
+six==1.17.0
+spark-parser==1.9.0
+xdis==6.1.8
+uncompyle6==3.9.3
