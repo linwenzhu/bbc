@@ -1,0 +1,29 @@
+BBchannel 3.95 反编译交付文件复核
+命令 work/Python-3.6.15/python.exe -S work/verify_delivery.py
+ZIP 校验通过，13 个成员与本地展示文件逐字节一致。
+原始输入为提取的 Python 3.6 字节码，使用 marshal 读取。交付文件只静态编译，没有执行。
+
+PASS compile 后五列依次是原始代码对象数、重新编译对象数、完整比较匹配数、跳转匹配数、常量表匹配数。
+按嵌套路径和对象计数，包含模块根。完整比较包含参数数量、标志、指令、名称表、局部变量、闭包和常量表。子代码对象单独比较，父对象中按子对象名称标记。跳转比较包括偏移、指令及目标，含无跳转的对象。FAIL 后为错误行号和信息。
+author 统计 PYZ 顶层带同一作者标记的模块，missing 是其中尚未反编译的模块。other data 为另列的资源或数据相关模块。作者标记不能用于穷尽整个项目。
+bbcmd PASS compile 3 3 3 3 3
+device PASS compile 102 102 76 88 101
+const diff .FGOdevice.getOffset.calc 160 160
+errors PASS compile 21 21 21 21 21
+gameCrushRestart PASS compile 21 21 19 20 21
+imageRecognition PASS compile 51 51 36 41 51
+.Template.match fingerprint False jumps False
+.Template.findBest fingerprint True jumps True
+.exist fingerprint False jumps False
+.wait fingerprint False jumps False
+mumuApi PASS compile 14 14 13 14 14
+mumudevice PASS compile 29 29 19 25 29
+servantSelector PASS compile 66 66 61 62 66
+BBchannelUI FAIL 6 invalid syntax
+FGObattle FAIL 6 invalid syntax
+advancedSetting FAIL 867 invalid syntax
+consts FAIL 142 'return' outside function
+unlimitedPool FAIL 34 'return' outside function
+total 307 307 248 274 306
+author 26 missing 14 ['assistReport', 'assistTag', 'audio', 'baseWindow', 'chocolate', 'dig', 'expball', 'headHashmap', 'keyboardListener', 'lddevice', 'scrollFrame', 'shortcutKey', 'systray', 'tipbar']
+other data ['data01', 'data02', 'headMap', 'headMapSift', 'narrowHashmap', 'statusHashmap']
