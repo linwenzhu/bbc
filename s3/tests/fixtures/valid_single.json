@@ -1,0 +1,39 @@
+[
+  {
+    "tag": "原创示例 甲",
+    "note": "synthetic fixture only",
+    "strategy": {
+      "card1": {
+        "type": "demo-string",
+        "cards": [
+          "demo-card",
+          0
+        ],
+        "criticalStar": 0,
+        "more_or_less": false,
+        "extra": "kept"
+      },
+      "card2": {
+        "type": 0,
+        "cards": false,
+        "criticalStar": [],
+        "more_or_less": ""
+      },
+      "card3": {
+        "type": [],
+        "cards": "demo-card",
+        "criticalStar": 0,
+        "more_or_less": false
+      },
+      "breakpoint": [],
+      "colorFirst": "",
+      "unknownSetting": {
+        "nested": [
+          1,
+          2,
+          3
+        ]
+      }
+    }
+  }
+]

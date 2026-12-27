@@ -1,0 +1,21 @@
+[
+  {
+    "tag": "原创示例 丙",
+    "strategy": {
+      "card1": {
+        "type": "demo",
+        "cards": [],
+        "criticalStar": 0,
+        "more_or_less": false
+      },
+      "card2": {
+        "type": "demo",
+        "cards": [],
+        "criticalStar": 0,
+        "more_or_less": false
+      },
+      "breakpoint": true,
+      "colorFirst": null
+    }
+  }
+]
