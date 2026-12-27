@@ -417,6 +417,240 @@ class ParsingTests(unittest.TestCase):
         )
 
 
+class UnicodeTests(unittest.TestCase):
+    def _write_ascii_json(self, root: Path, name: str, record: dict) -> Path:
+        path = root / name
+        path.write_text(
+            json.dumps([record], ensure_ascii=True) + "\n", encoding="ascii"
+        )
+        return path
+
+    def test_isolated_surrogate_tag_is_rejected_in_text_and_json(self) -> None:
+        for bad_character in ("\ud800", "\udc00"):
+            for mode in ("text", "json"):
+                with self.subTest(character=hex(ord(bad_character)), mode=mode):
+                    with tempfile.TemporaryDirectory() as directory:
+                        root = Path(directory)
+                        path = self._write_ascii_json(
+                            root, "bad-tag.json", make_record("bad" + bad_character + "tag")
+                        )
+                        before = {
+                            item.name: item.read_bytes() for item in root.iterdir()
+                        }
+                        arguments = (["--json"] if mode == "json" else []) + [
+                            str(path)
+                        ]
+                        process = run_cli(*arguments)
+                        after = {
+                            item.name: item.read_bytes() for item in root.iterdir()
+                        }
+                    self.assertEqual(process.returncode, 1)
+                    self.assertTrue(process.stdout.strip())
+                    self.assertNotIn("Traceback", process.stderr)
+                    self.assertNotIn("Traceback", process.stdout)
+                    self.assertFalse(
+                        any(
+                            0xD800 <= ord(character) <= 0xDFFF
+                            for character in process.stdout
+                        )
+                    )
+                    self.assertEqual(before.keys(), after.keys())
+                    self.assertEqual(before, after)
+                    if mode == "json":
+                        report = json.loads(process.stdout)
+                        item = report["files"][0]
+                        self.assertEqual(item["status"], "FAIL")
+                        self.assertIn(
+                            ("$[0].tag", "INVALID_UNICODE"),
+                            {
+                                (error["path"], error["code"])
+                                for error in item["errors"]
+                            },
+                        )
+                        self.assertIs(item["unchanged"], True)
+                        self.assertEqual(item["sha256_before"], item["sha256_after"])
+                        self.assertEqual(report["summary"]["failed"], 1)
+                    else:
+                        self.assertIn("Status: FAIL", process.stdout)
+                        self.assertIn("$[0].tag: INVALID_UNICODE", process.stdout)
+                        self.assertIn("Hash unchanged: true", process.stdout)
+                        self.assertIn(
+                            "Summary: files=1, passed=0, failed=1", process.stdout
+                        )
+
+    def test_isolated_surrogate_in_nested_value_is_rejected(self) -> None:
+        for bad_character in ("\ud800", "\udc00"):
+            with self.subTest(character=hex(ord(bad_character))):
+                record = make_record()
+                record["strategy"]["card2"]["cards"] = bad_character
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    path = self._write_ascii_json(root, "nested-value.json", record)
+                    process = run_cli("--json", str(path))
+                self.assertEqual(process.returncode, 1)
+                self.assertNotIn("Traceback", process.stderr)
+                report = json.loads(process.stdout)
+                item = report["files"][0]
+                self.assertEqual(item["status"], "FAIL")
+                self.assertIn(
+                    ("$[0].strategy.card2.cards", "INVALID_UNICODE"),
+                    {
+                        (error["path"], error["code"])
+                        for error in item["errors"]
+                    },
+                )
+                self.assertIs(item["unchanged"], True)
+
+    def test_isolated_surrogate_in_object_key_has_safe_path(self) -> None:
+        for bad_character in ("\ud800", "\udc00"):
+            bad_key = "bad" + bad_character + "key"
+            escaped = "\\u" + format(ord(bad_character), "04x")
+            expected_path = f'$[0].strategy.card1["bad{escaped}key"]'
+            for mode in ("text", "json"):
+                with self.subTest(
+                    character=hex(ord(bad_character)), mode=mode
+                ):
+                    record = make_record()
+                    record["strategy"]["card1"][bad_key] = "value"
+                    with tempfile.TemporaryDirectory() as directory:
+                        root = Path(directory)
+                        path = self._write_ascii_json(root, "bad-key.json", record)
+                        arguments = (["--json"] if mode == "json" else []) + [
+                            str(path)
+                        ]
+                        process = run_cli(*arguments)
+                    self.assertEqual(process.returncode, 1)
+                    self.assertNotIn("Traceback", process.stderr)
+                    self.assertFalse(
+                        any(
+                            0xD800 <= ord(character) <= 0xDFFF
+                            for character in process.stdout
+                        )
+                    )
+                    if mode == "json":
+                        report = json.loads(process.stdout)
+                        item = report["files"][0]
+                        self.assertIn(
+                            (expected_path, "INVALID_UNICODE"),
+                            {
+                                (error["path"], error["code"])
+                                for error in item["errors"]
+                            },
+                        )
+                    else:
+                        self.assertIn(
+                            f"{expected_path}: INVALID_UNICODE", process.stdout
+                        )
+
+    def test_valid_unicode_and_surrogate_pair_are_accepted(self) -> None:
+        record = make_record("中文 😀")
+        record["strategy"]["card1"]["type"] = "中文"
+        record["strategy"]["card2"]["cards"] = ["😀", "中文"]
+        text = json.dumps([record], ensure_ascii=True)
+        self.assertIn("\\ud83d\\ude00", text)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "valid-unicode.json"
+            path.write_text(text + "\n", encoding="ascii")
+            process = run_cli("--json", str(path))
+        self.assertEqual(process.returncode, 0)
+        self.assertNotIn("Traceback", process.stderr)
+        report = json.loads(process.stdout)
+        self.assertEqual(report["summary"], {"files": 1, "passed": 1, "failed": 0})
+        self.assertEqual(report["files"][0]["errors"], [])
+        self.assertEqual(report["files"][0]["status"], "PASS")
+
+    def test_invalid_unicode_still_rechecks_hash(self) -> None:
+        record = make_record("bad\ud800tag")
+        raw = (json.dumps([record], ensure_ascii=True) + "\n").encode("ascii")
+        with mock.patch.object(
+            strategy_check, "read_file_bytes", side_effect=[raw, raw + b"\n"]
+        ) as mocked:
+            result = strategy_check.analyze_file("virtual.json")
+        self.assertEqual(result["status"], "FAIL")
+        self.assertEqual(
+            error_pairs(result),
+            {
+                ("$[0].tag", "INVALID_UNICODE"),
+                ("$", "INPUT_CHANGED"),
+            },
+        )
+        self.assertIs(result["unchanged"], False)
+        self.assertEqual(mocked.call_count, 2)
+
+    def test_mixed_unicode_inputs_report_both_files_in_both_orders(self) -> None:
+        for order in ("bad-first", "good-first"):
+            for mode in ("text", "json"):
+                with self.subTest(order=order, mode=mode):
+                    with tempfile.TemporaryDirectory() as directory:
+                        root = Path(directory)
+                        bad = self._write_ascii_json(
+                            root, "bad.json", make_record("bad\ud800tag")
+                        )
+                        good = root / "good.json"
+                        good.write_bytes(
+                            (FIXTURES / "valid_single.json").read_bytes()
+                        )
+                        paths = [bad, good] if order == "bad-first" else [good, bad]
+                        arguments = (["--json"] if mode == "json" else []) + [
+                            str(path) for path in paths
+                        ]
+                        process = run_cli(*arguments)
+                    self.assertEqual(process.returncode, 1)
+                    self.assertNotIn("Traceback", process.stderr)
+                    self.assertTrue(process.stdout.strip())
+                    self.assertFalse(
+                        any(
+                            0xD800 <= ord(character) <= 0xDFFF
+                            for character in process.stdout
+                        )
+                    )
+                    if mode == "json":
+                        report = json.loads(process.stdout)
+                        self.assertEqual(
+                            report["summary"],
+                            {"files": 2, "passed": 1, "failed": 1},
+                        )
+                        self.assertEqual(
+                            [item["status"] for item in report["files"]],
+                            ["FAIL", "PASS"]
+                            if order == "bad-first"
+                            else ["PASS", "FAIL"],
+                        )
+                        for item in report["files"]:
+                            self.assertIs(item["unchanged"], True)
+                    else:
+                        self.assertEqual(process.stdout.count("File: "), 2)
+                        self.assertIn(
+                            "Summary: files=2, passed=1, failed=1", process.stdout
+                        )
+                        self.assertIn("Status: FAIL", process.stdout)
+                        self.assertIn("Status: PASS", process.stdout)
+                        self.assertIn("$[0].tag: INVALID_UNICODE", process.stdout)
+
+    def test_text_and_json_escape_unexpected_surrogates(self) -> None:
+        result = strategy_check._file_result("bad\ud800path.json")
+        result["errors"].append(
+            {
+                "path": "$",
+                "code": "READ_ERROR",
+                "message": "failed\udc00path",
+            }
+        )
+        report = strategy_check.build_report([result])
+        text = strategy_check.format_text(report)
+        self.assertFalse(
+            any(0xD800 <= ord(character) <= 0xDFFF for character in text)
+        )
+        self.assertIn("\\ud800path.json", text)
+        self.assertIn("\\udc00path", text)
+        serialized = json.dumps(report, ensure_ascii=True)
+        self.assertTrue(serialized.isascii())
+        self.assertEqual(
+            json.loads(serialized)["files"][0]["path"], "bad\ud800path.json"
+        )
+
+
 class ReadOnlyAndReadErrorTests(unittest.TestCase):
     def test_missing_file_is_read_error(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

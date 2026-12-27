@@ -7,8 +7,9 @@ normalises an input file.  It uses only the Python standard library and makes
 no network calls.
 
 Exit codes:
-    0  every explicit input passed the limited check
-    1  at least one input failed to read, parse, validate, or stayed unchanged
+    0  every explicit input passed the limited check and was unchanged
+    1  at least one input failed to read, parse, or validate, or its
+       SHA-256 changed or could not be rechecked
     2  invalid command line (including no input paths)
 """
 
@@ -62,10 +63,27 @@ def json_type_name(value: Any) -> str:
     return type(value).__name__
 
 
+def _has_unpaired_surrogate(text: str) -> bool:
+    return any(0xD800 <= ord(character) <= 0xDFFF for character in text)
+
+
+def _escape_unpaired_surrogates(text: str) -> str:
+    """Render unpaired surrogates as visible ``\\uXXXX`` escapes."""
+
+    return "".join(
+        f"\\u{ord(character):04x}"
+        if 0xD800 <= ord(character) <= 0xDFFF
+        else character
+        for character in text
+    )
+
+
 def _child_path(parent: str, key: str) -> str:
     if key.isidentifier():
         return f"{parent}.{key}"
-    return f"{parent}[{json.dumps(key, ensure_ascii=False)}]"
+    # A key containing an unpaired surrogate must still be safe to print.
+    ensure_ascii = _has_unpaired_surrogate(key)
+    return f"{parent}[{json.dumps(key, ensure_ascii=ensure_ascii)}]"
 
 
 def _error(path: str, code: str, message: str) -> dict[str, str]:
@@ -135,35 +153,52 @@ def _scan_parse_issues(
     path: str,
     duplicate_paths: list[str],
     nonfinite_paths: list[str],
+    unicode_paths: list[tuple[str, str]],
 ) -> None:
     if isinstance(node, _JsonObject):
         for key in node.duplicate_keys:
             duplicate_paths.append(_child_path(path, key))
         for key, value in node.items():
+            child_path = _child_path(path, key)
+            if _has_unpaired_surrogate(key):
+                unicode_paths.append((child_path, "object key"))
             _scan_parse_issues(
-                value, _child_path(path, key), duplicate_paths, nonfinite_paths
+                value,
+                child_path,
+                duplicate_paths,
+                nonfinite_paths,
+                unicode_paths,
             )
     elif isinstance(node, list):
         for index, value in enumerate(node):
             _scan_parse_issues(
-                value, f"{path}[{index}]", duplicate_paths, nonfinite_paths
+                value,
+                f"{path}[{index}]",
+                duplicate_paths,
+                nonfinite_paths,
+                unicode_paths,
             )
+    elif isinstance(node, str):
+        if _has_unpaired_surrogate(node):
+            unicode_paths.append((path, "string value"))
     elif isinstance(node, float) and not math.isfinite(node):
         nonfinite_paths.append(path)
 
 
 def _parse_document(text: str) -> tuple[Any, list[dict[str, str]]]:
-    """Strict-ish JSON parsing: reject duplicate keys and NaN/Infinity.
+    """Reject duplicate keys, NaN/Infinity, and unpaired Unicode surrogates.
 
-    The standard json module accepts these Python-specific forms.  They are
-    detected here after parsing, where a precise field path is available.
+    The standard json module accepts Python-specific numeric constants and
+    JSON escape sequences that decode to unpaired surrogate code points.
+    They are detected after parsing, where a precise field path is available.
     """
 
     data = json.loads(text, object_pairs_hook=_JsonObject)
 
     duplicate_paths: list[str] = []
     nonfinite_paths: list[str] = []
-    _scan_parse_issues(data, "$", duplicate_paths, nonfinite_paths)
+    unicode_paths: list[tuple[str, str]] = []
+    _scan_parse_issues(data, "$", duplicate_paths, nonfinite_paths, unicode_paths)
 
     errors: list[dict[str, str]] = []
     for path in dict.fromkeys(duplicate_paths):
@@ -173,6 +208,14 @@ def _parse_document(text: str) -> tuple[Any, list[dict[str, str]]]:
     for path in dict.fromkeys(nonfinite_paths):
         errors.append(
             _error(path, "NONFINITE_NUMBER", "NaN/Infinity is not allowed")
+        )
+    for path, location in dict.fromkeys(unicode_paths):
+        errors.append(
+            _error(
+                path,
+                "INVALID_UNICODE",
+                f"{location} contains an unpaired Unicode surrogate",
+            )
         )
     return data, errors
 
@@ -476,7 +519,7 @@ def format_text(report: dict[str, Any]) -> str:
         f"Summary: files={summary['files']}, passed={summary['passed']}, "
         f"failed={summary['failed']}"
     )
-    return "\n".join(lines)
+    return _escape_unpaired_surrogates("\n".join(lines))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -535,7 +578,9 @@ def main(argv: list[str] | None = None) -> int:
 
     report = build_report(files)
     if args.json:
-        print(json.dumps(report, ensure_ascii=False, indent=2))
+        # ASCII escaping keeps stdout valid and encodable even for unusual
+        # file paths or other unexpected strings.
+        print(json.dumps(report, ensure_ascii=True, indent=2))
     else:
         print(format_text(report))
     return 0 if report["summary"]["failed"] == 0 else 1
